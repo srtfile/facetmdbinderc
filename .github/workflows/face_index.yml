@@ -1,0 +1,143 @@
+name: ArcFace 512-D Face Indexer (12x Sharded)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "GitHub repo holding people.db.gz in Releases (empty = this repo)"
+        required: false
+        default: ""
+      source_release:
+        description: "Release tag holding people.db.gz"
+        required: false
+        default: "source-data"
+      source_asset:
+        description: "Asset filename (people.db.gz or castandpesonfacename.json)"
+        required: false
+        default: "people.db.gz"
+      limit:
+        description: "Max new faces per shard in this run (0 = all remaining)"
+        required: false
+        default: "0"
+      checkpoint_every:
+        description: "Save local checkpoint every N faces per shard"
+        required: false
+        default: "1000"
+      max_runtime_minutes:
+        description: "Graceful stop time in minutes (fits safely under 6h GitHub limit)"
+        required: false
+        default: "300"
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: face-indexer
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache InsightFace ONNX models
+        uses: actions/cache@v4
+        with:
+          path: data/models
+          key: insightface-buffalo-l-v1
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run face indexer shard ${{ matrix.shard }}/12
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_GITHUB_TOKEN: ${{ secrets.SOURCE_GITHUB_TOKEN }}
+        run: |
+          python face_indexer.py \
+            --in-memory \
+            --workers 24 \
+            --batch-size 64 \
+            --checkpoint-every "${{ inputs.checkpoint_every || '1000' }}" \
+            --github-sync-every 5 \
+            --limit "${{ inputs.limit || '0' }}" \
+            --max-runtime-minutes "${{ inputs.max_runtime_minutes || '300' }}" \
+            --source-repo "${{ inputs.source_repo || github.repository }}" \
+            --source-release "${{ inputs.source_release || 'source-data' }}" \
+            --source-asset "${{ inputs.source_asset || 'people.db.gz' }}" \
+            --shard-index "${{ matrix.shard }}" \
+            --shard-total 12 \
+            --github-repo "${{ github.repository }}" \
+            --github-release "face-index-latest" \
+            --github-restore
+
+      - name: Flush shard .npz to Release (even on cancel)
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python face_indexer.py \
+            --flush-only \
+            --shard-index "${{ matrix.shard }}" \
+            --shard-total 12 \
+            --github-repo "${{ github.repository }}" \
+            --github-release "face-index-latest"
+
+  merge:
+    needs: index
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Merge all 12 shards into unified face_index.npz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_GITHUB_TOKEN: ${{ secrets.SOURCE_GITHUB_TOKEN }}
+        run: |
+          python face_indexer.py \
+            --merge-shards 12 \
+            --source-repo "${{ inputs.source_repo || github.repository }}" \
+            --source-release "${{ inputs.source_release || 'source-data' }}" \
+            --source-asset "${{ inputs.source_asset || 'people.db.gz' }}" \
+            --github-repo "${{ github.repository }}" \
+            --github-release "face-index-latest"
+
+      - name: Commit updated face_index_meta.json
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f data/face_index_meta.json ]; then
+            git add -f data/face_index_meta.json
+          fi
+          if git diff --cached --quiet; then
+            echo "No metadata changes to commit."
+          else
+            git commit -m "Update ArcFace face index metadata"
+            git push
+          fi

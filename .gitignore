@@ -1,0 +1,12 @@
+data/faces/
+data/models/
+data/*.npz
+data/*.db
+data/*.db.gz
+data/*.json
+!data/face_index_meta.json
+data/shard_*
+__pycache__/
+*.part
+*.tmp
+*.pyc
