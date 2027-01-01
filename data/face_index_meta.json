@@ -2,8 +2,8 @@
   "backend": "arcface_r50",
   "model": "retinaface_det10g+w600k_r50",
   "embedding_dim": 512,
-  "indexed_people": 578373,
+  "indexed_people": 578532,
   "total_people_in_db": 588636,
-  "merged_shards": 10,
-  "added_this_merge": 46
+  "merged_shards": 11,
+  "added_this_merge": 159
 }
