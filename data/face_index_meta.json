@@ -4,6 +4,6 @@
   "embedding_dim": 512,
   "indexed_people": 578532,
   "total_people_in_db": 588636,
-  "merged_shards": 11,
-  "added_this_merge": 159
+  "merged_shards": 0,
+  "added_this_merge": 0
 }
